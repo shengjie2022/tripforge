@@ -34,7 +34,7 @@ export const xiamen: CityPack = {
       '地铁 1 号线南北向串起中山路、斗西路、镇海路与高崎机场；2 号线设邮轮中心站（去鼓浪屿的厦鼓码头）并跨海到海沧；3 号线连接厦门北站、五缘湾与火车站，首末班约 06:00-23:00。去鼓浪屿要先坐地铁或公交到邮轮中心厦鼓码头再转船，地铁不直接上岛。老城区内部靠步行，环岛路一带共享单车最好用。',
     tags: ['food', 'history', 'relax', 'local', 'photo'],
     overseas: false,
-    coordinates: [118.0894, 24.4798],
+    coordinates: [24.4798, 118.0894],
   },
   attractions: [
     {

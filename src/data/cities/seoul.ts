@@ -34,7 +34,7 @@ export const seoul: CityPack = {
       '地铁四通八达，9 条线路加市郊线路覆盖首尔全部主要商圈，票价按里程计价，单程约 1,400 韩元（折合人民币约 7 元）。⚠️ 换乘请使用 T-money 等交通卡或直接刷银联/Visa 感应卡；只有交通卡能享换乘优惠，现金投币不给折扣。公交单程 1,500 韩元，地铁比公交准时得多。',
     tags: ['food', 'shopping', 'history', 'night', 'photo', 'local'],
     overseas: true,
-    coordinates: [126.978, 37.5665],
+    coordinates: [37.5665, 126.978],
   },
   attractions: [
     {

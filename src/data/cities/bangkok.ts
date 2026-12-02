@@ -34,7 +34,7 @@ export const bangkok: CityPack = {
       'BTS 空铁（天铁）＋MRT 地铁构成骨架，空铁只走沙吞、素坤逸、以北与湄南河东岸；老城区（大皇宫、唐人街）主要靠船、公交与打车。BTS 单程 15-62 泰铢，刷卡进闸、换乘免费。堵车极严重，跨城一趟常比导航多花一倍时间。',
     tags: ['food', 'history', 'shopping', 'night', 'photo', 'local'],
     overseas: true,
-    coordinates: [100.5018, 13.7563],
+    coordinates: [13.7563, 100.5018],
   },
   attractions: [
     {

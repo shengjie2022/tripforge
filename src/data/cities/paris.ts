@@ -34,7 +34,7 @@ export const paris: CityPack = {
       '地铁 16 条线加 5 条 RER 城际线是骨架，覆盖整个市区与凡尔赛。⚠️ 票制为按次计费：单程票 t+ 约 2.5 欧元（折合人民币约 20 元），跨区换乘要另买票；停留 3 天以上建议直接买 Navigo 周卡或 Easy 卡更划算。地铁与 RER 检票时间短，误坐方向要等下一班。',
     tags: ['history', 'art', 'food', 'photo', 'shopping', 'night'],
     overseas: true,
-    coordinates: [2.3522, 48.8566],
+    coordinates: [48.8566, 2.3522],
   },
   attractions: [
     {

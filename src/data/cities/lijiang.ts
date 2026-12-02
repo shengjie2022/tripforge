@@ -32,7 +32,7 @@ export const lijiang: CityPack = {
       '丽江没有地铁，市内以公交和打车为主，共享单车在古城外围可用；丽江三义国际机场在古城东南约 28km，机场大巴约 30-40 分钟；玉龙雪山、虎跳峡、拉市海等景区公共交通班次少，打包车或一日团更省时间。',
     tags: ['history', 'nature', 'relax', 'photo', 'food', 'local'],
     overseas: false,
-    coordinates: [100.234, 26.876],
+    coordinates: [26.876, 100.234],
   },
   attractions: [
     {

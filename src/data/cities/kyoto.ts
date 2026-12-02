@@ -34,7 +34,7 @@ export const kyoto: CityPack = {
       '京都没有覆盖核心景点的地铁网，只有市营地铁乌丸线、东西线、南北线三条且对观光帮助有限；市内主力是市巴士（均一票价 230 日元，1 日券 700 日元），跨城去岚山、伏见稻荷、贵船、宇治更依赖 JR 铁路或包车。巴士高峰极堵，标称 20 分钟的车程常走 50 分钟',
     tags: ['history', 'nature', 'food', 'photo', 'relax', 'local'],
     overseas: true,
-    coordinates: [135.7681, 35.0116],
+    coordinates: [35.0116, 135.7681],
   },
   attractions: [
     {

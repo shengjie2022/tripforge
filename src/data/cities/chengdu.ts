@@ -32,7 +32,7 @@ export const chengdu: CityPack = {
       '地铁网络已覆盖核心城区，1/2/3/4/7/9/10/13/18 号线串联主要景点；天府机场在市区东南约 50km，双流机场约 15km。共享单车在成都非常实用，短途首选。',
     tags: ['food', 'history', 'relax', 'local', 'family'],
     overseas: false,
-    coordinates: [104.0665, 30.5728],
+    coordinates: [30.5728, 104.0665],
   },
   attractions: [
     {

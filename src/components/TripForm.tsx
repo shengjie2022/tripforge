@@ -1,4 +1,5 @@
 import { TAG_LABELS, type BudgetStyle, type Pace, type Tag } from '../data/types'
+import { formatCN, weekdayCN } from '../utils/date'
 
 interface Props {
   days: number
@@ -17,6 +18,12 @@ interface Props {
   onPrefs: (v: Tag[]) => void
   includeTransport: boolean
   onIncludeTransport: (v: boolean) => void
+  startDate: string
+  onStartDate: (v: string) => void
+  arrivalTime: string
+  departureTime: string
+  onArrivalTime: (v: string) => void
+  onDepartureTime: (v: string) => void
 }
 
 const STYLE_OPTS: { v: BudgetStyle; label: string }[] = [
@@ -67,6 +74,12 @@ export function TripForm(props: Props) {
     onPrefs,
     includeTransport,
     onIncludeTransport,
+    startDate,
+    onStartDate,
+    arrivalTime,
+    departureTime,
+    onArrivalTime,
+    onDepartureTime,
   } = props
 
   const togglePref = (t: Tag) => {
@@ -76,10 +89,11 @@ export function TripForm(props: Props) {
   return (
     <>
       <div className="form-group">
-        <div className="label">
+        <label className="label" htmlFor="trip-days">
           行程天数 <span className="val">{days} 天</span>
-        </div>
+        </label>
         <input
+          id="trip-days"
           type="range"
           min={1}
           max={15}
@@ -89,10 +103,11 @@ export function TripForm(props: Props) {
       </div>
 
       <div className="form-group">
-        <div className="label">
+        <label className="label" htmlFor="trip-budget">
           总预算 <span className="val">{budget.toLocaleString()} 元</span>
-        </div>
+        </label>
         <input
+          id="trip-budget"
           type="range"
           min={1000}
           max={80000}
@@ -103,10 +118,11 @@ export function TripForm(props: Props) {
       </div>
 
       <div className="form-group">
-        <div className="label">
+        <label className="label" htmlFor="trip-travelers">
           同行人数 <span className="val">{travelers} 人</span>
-        </div>
+        </label>
         <input
+          id="trip-travelers"
           type="range"
           min={1}
           max={10}
@@ -117,11 +133,12 @@ export function TripForm(props: Props) {
 
       <div className="form-group">
         <div className="label">消费风格</div>
-        <div className="segment">
+        <div className="segment" role="group" aria-label="消费风格">
           {STYLE_OPTS.map((o) => (
             <button
               key={o.v}
               className={style === o.v ? 'on' : ''}
+              aria-pressed={style === o.v}
               onClick={() => onStyle(o.v)}
             >
               {o.label}
@@ -131,12 +148,18 @@ export function TripForm(props: Props) {
       </div>
 
       <div className="form-group">
-        <div className="label">行程节奏</div>
-        <div className="segment">
+        <div
+          className="label"
+          title="每天最多安排：紧凑暴走 5 个点 / 11 小时游玩，张弛有度 3 个点 / 8.5 小时，悠闲慢游 2 个点 / 6 小时（游玩时长不含路上与用餐时间，所以行程卡片上的「共 X h」会略大于它）"
+        >
+          行程节奏
+        </div>
+        <div className="segment" role="group" aria-label="行程节奏">
           {PACE_OPTS.map((o) => (
             <button
               key={o.v}
               className={pace === o.v ? 'on' : ''}
+              aria-pressed={pace === o.v}
               onClick={() => onPace(o.v)}
             >
               {o.label}
@@ -146,8 +169,9 @@ export function TripForm(props: Props) {
       </div>
 
       <div className="form-group">
-        <div className="label">出行月份</div>
+        <label className="label" htmlFor="trip-month">出行月份</label>
         <select
+          id="trip-month"
           className="select"
           value={month}
           onChange={(e) => onMonth(Number(e.target.value))}
@@ -161,6 +185,33 @@ export function TripForm(props: Props) {
       </div>
 
       <div className="form-group">
+        <label className="label" htmlFor="trip-start-date">
+          出发日期{' '}
+          <span className="val">
+            {startDate ? `${formatCN(startDate)}（${weekdayCN(startDate)}）` : '未设置'}
+          </span>
+        </label>
+        <input
+          id="trip-start-date"
+          className="input"
+          type="date"
+          value={startDate}
+          onChange={(e) => onStartDate(e.target.value)}
+        />
+      </div>
+
+      <div className="form-group">
+        <label className="label" htmlFor="trip-arrival-time">抵达时刻（可选）</label>
+        <input id="trip-arrival-time" className="input" type="time" value={arrivalTime} onChange={(e) => onArrivalTime(e.target.value)} />
+        <small>首日预留 2 小时进城；留空按完整游览日规划。</small>
+      </div>
+      <div className="form-group">
+        <label className="label" htmlFor="trip-departure-time">返程时刻（可选）</label>
+        <input id="trip-departure-time" className="input" type="time" value={departureTime} onChange={(e) => onDepartureTime(e.target.value)} />
+        <small>末日提前 3 小时结束游览；留空按完整游览日规划。</small>
+      </div>
+
+      <div className="form-group">
         <div className="label">
           兴趣偏好 <span className="val">{prefs.length ? `${prefs.length} 项` : '不选=均衡'}</span>
         </div>
@@ -169,6 +220,7 @@ export function TripForm(props: Props) {
             <button
               key={t}
               className={`tag-chip${prefs.includes(t) ? ' on' : ''}`}
+              aria-pressed={prefs.includes(t)}
               onClick={() => togglePref(t)}
             >
               {TAG_LABELS[t]}
@@ -189,6 +241,7 @@ export function TripForm(props: Props) {
             className={`switch${includeTransport ? ' on' : ''}`}
             onClick={() => onIncludeTransport(!includeTransport)}
             aria-label="切换是否包含往返大交通"
+            aria-pressed={includeTransport}
           />
         </div>
       </div>

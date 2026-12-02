@@ -1,4 +1,5 @@
 import type { CityPack, CityRegistry } from './types'
+import { parseOpeningHours } from './openingHours'
 
 import { chengdu } from './cities/chengdu'
 import { xian } from './cities/xian'
@@ -17,7 +18,7 @@ import { paris } from './cities/paris'
 import { bali } from './cities/bali'
 import { seoul } from './cities/seoul'
 
-export const CITY_PACKS: CityPack[] = [
+const rawCityPacks: CityPack[] = [
   chengdu,
   xian,
   hangzhou,
@@ -35,6 +36,14 @@ export const CITY_PACKS: CityPack[] = [
   bali,
   seoul,
 ]
+
+export const CITY_PACKS: CityPack[] = rawCityPacks.map((pack) => ({
+  ...pack,
+  attractions: pack.attractions.map((attraction) => ({
+    ...attraction,
+    openingHours: attraction.openingHours ?? parseOpeningHours(attraction.openTime),
+  })),
+}))
 
 export const CITIES: CityRegistry = Object.fromEntries(
   CITY_PACKS.map((p) => [p.city.id, p])

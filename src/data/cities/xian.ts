@@ -33,7 +33,7 @@ export const xian: CityPack = {
       '西安地铁已开通 1/2/3/4/5/6/9/10/14/16 号线：2 号线是机场线（北客站—机场站），沿途经过钟楼、小寨；9 号线可直达秦陵西站，是往返兵马俑最省事的方式；4 号线设大唐芙蓉园站。咸阳国际机场在城西北约 27km，坐 2 号线约 40 分钟。城墙禁止骑行，绕城租一辆自行车最舒服。',
     tags: ['history', 'food', 'family', 'photo', 'night', 'local', 'art', 'shopping'],
     overseas: false,
-    coordinates: [108.942, 34.2616],
+    coordinates: [34.2616, 108.942],
   },
   attractions: [
     {

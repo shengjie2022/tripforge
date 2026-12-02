@@ -22,14 +22,25 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint
+        run: npm run lint
+
+      - name: Regression
+        run: npm run regression
+
       - name: Build
         run: npm run build
+
+      - name: Browser smoke check
+        run: |
+          npm run dev -- --host 127.0.0.1 --port 5180 > vite.log 2>&1 &
+          UI_SMOKE=1 timeout 120s npm run ui-check
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -34,7 +34,7 @@ export const singapore: CityPack = {
       'MRT 地铁是最优解，6 条线路覆盖市中心、圣淘沙（Sentosa Express）与动物园，站内换乘免签、时间可精确到分；轻轨 LRT 接驳社区与樟宜机场。公交与地铁通用卡 SimplyGo，刷卡打同一折扣。打车 Grab 与出租车都不便宜但极方便，堵车时长与国内类似。',
     tags: ['food', 'shopping', 'family', 'nature', 'night', 'art'],
     overseas: true,
-    coordinates: [103.8198, 1.3521],
+    coordinates: [1.3521, 103.8198],
   },
   attractions: [
     {

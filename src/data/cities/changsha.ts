@@ -34,7 +34,7 @@ export const changsha: CityPack = {
       '地铁 1 号线南北向穿过五一广场与湘江东岸老城，2 号线东西向从望城坡经梅溪湖西、五一广场到长沙火车南站，两线在五一广场换乘；磁浮快线连接长沙南站与长沙火车站，全程 8.5 公里约 7 分钟，是赶火车最快的方式。首末班约 06:00-23:00，末班车之后基本只能打车。',
     tags: ['food', 'night', 'local', 'shopping', 'history'],
     overseas: false,
-    coordinates: [112.9388, 28.2282],
+    coordinates: [28.2282, 112.9388],
   },
   attractions: [
     {

@@ -1,14 +1,10 @@
-import { useEffect, useState } from 'react'
-import {
-  clearAIConfig,
-  generateTravelNote,
-  loadAIConfig,
-  saveAIConfig,
-  type AIConfig,
-} from '../ai/client'
+import { useEffect, useRef, useState } from 'react'
+import { generateTravelNote } from '../ai/client'
 import type { CityPack } from '../data/types'
 import { BUDGET_STYLE_LABELS, PACE_LABELS, TAG_LABELS } from '../data/types'
 import type { TripPlan } from '../engine/itinerary'
+import { AIConfigFields } from './AIConfigFields'
+import { useAIConfig } from '../ai/useAIConfig'
 
 interface Props {
   plan: TripPlan
@@ -16,43 +12,20 @@ interface Props {
 }
 
 export function AIEnhance({ plan, pack }: Props) {
-  const [cfg, setCfg] = useState<AIConfig | null>(null)
-  const [open, setOpen] = useState(false)
-  const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1')
-  const [apiKey, setApiKey] = useState('')
-  const [model, setModel] = useState('gpt-4o-mini')
+  const { cfg, loaded, save, clear } = useAIConfig()
+  const [editing, setEditing] = useState(false)
   const [note, setNote] = useState('')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
 
-  useEffect(() => {
-    const saved = loadAIConfig()
-    if (saved) {
-      setCfg(saved)
-      setBaseUrl(saved.baseUrl)
-      setApiKey(saved.apiKey)
-      setModel(saved.model)
-    }
-  }, [])
-
-  const save = () => {
-    const next: AIConfig = { baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), model: model.trim() }
-    saveAIConfig(next)
-    setCfg(next)
-    setOpen(false)
-    setErr('')
-  }
-
-  const disable = () => {
-    clearAIConfig()
-    setCfg(null)
-    setApiKey('')
-    setNote('')
-    setOpen(false)
-  }
+  const controller = useRef<AbortController | null>(null)
+  useEffect(() => () => controller.current?.abort(), [])
 
   const run = async () => {
     if (!cfg) return
+    controller.current?.abort()
+    const active = new AbortController()
+    controller.current = active
     setLoading(true)
     setErr('')
     setNote('')
@@ -77,14 +50,19 @@ export function AIEnhance({ plan, pack }: Props) {
         highlights: pack.city.highlights,
         route,
         warnings: plan.warnings,
-      })
-      setNote(text)
+      }, active.signal)
+      if (!active.signal.aborted) setNote(text)
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      if (!active.signal.aborted) setErr(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
+      if (controller.current === active) {
+        controller.current = null
+        setLoading(false)
+      }
     }
   }
+
+  if (!loaded) return null
 
   return (
     <div className="card">
@@ -96,7 +74,7 @@ export function AIEnhance({ plan, pack }: Props) {
         </div>
       </div>
 
-      {!cfg && !open && (
+      {!cfg && !editing && (
         <>
           <div style={{ fontSize: 13.5, color: 'var(--text-dim)', lineHeight: 1.75 }}>
             上面的路线、预算、住宿全部由本地规则引擎算出，<b>不需要任何 Key</b>。
@@ -106,62 +84,42 @@ export function AIEnhance({ plan, pack }: Props) {
           <button
             className="btn"
             style={{ marginTop: 12 }}
-            onClick={() => setOpen(true)}
+            onClick={() => setEditing(true)}
           >
             配置 API Key
           </button>
         </>
       )}
 
-      {open && (
-        <div className="form-group" style={{ marginBottom: 0 }}>
-          <div className="label">接口地址 Base URL</div>
-          <input
-            className="input"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://api.openai.com/v1"
-          />
-          <div className="label" style={{ marginTop: 12 }}>API Key</div>
-          <input
-            className="input"
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="sk-..."
-          />
-          <div className="label" style={{ marginTop: 12 }}>模型</div>
-          <input
-            className="input"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder="gpt-4o-mini"
-          />
-          <div
-            style={{
-              display: 'flex',
-              gap: 9,
-              marginTop: 14,
-              flexWrap: 'wrap',
-            }}
-          >
-            <button className="btn btn-primary" onClick={save} disabled={!apiKey.trim()}>
-              保存配置
-            </button>
-            <button className="btn btn-ghost" onClick={() => setOpen(false)}>
-              取消
-            </button>
-          </div>
-        </div>
+      {editing && (
+        <AIConfigFields
+          initial={cfg}
+          onSave={(next) => {
+            save(next)
+            setEditing(false)
+          }}
+          onCancel={() => setEditing(false)}
+        />
       )}
 
-      {cfg && (
+      {cfg && !editing && (
         <>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
             <button className="btn btn-primary" onClick={run} disabled={loading}>
               {loading ? '生成中…' : '生成出行提示'}
             </button>
-            <button className="btn btn-ghost" onClick={disable}>
+            <button className="btn btn-ghost" onClick={() => setEditing(true)}>
+              修改配置
+            </button>
+            <button
+              className="btn btn-ghost"
+              onClick={() => {
+                controller.current?.abort()
+                setLoading(false)
+                clear()
+                setNote('')
+              }}
+            >
               移除配置
             </button>
           </div>

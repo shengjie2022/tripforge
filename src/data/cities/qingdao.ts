@@ -34,7 +34,7 @@ export const qingdao: CityPack = {
       '地铁 1 号线沿海岸连接老城与西海岸（黄岛方向），2 号线跨胶州湾隧道、往北经苗岭路与高雄路直达崂山与啤酒城，3 号线纵贯市北可到青岛北站和李沧，8 号线服务北岸；青岛站与五四广场是主要换乘枢纽。去金沙滩可坐 1 号线到黄岛段再换公交，或直接走跨海隧道。',
     tags: ['food', 'nature', 'history', 'photo', 'relax'],
     overseas: false,
-    coordinates: [120.3826, 36.0671],
+    coordinates: [36.0671, 120.3826],
   },
   attractions: [
     {

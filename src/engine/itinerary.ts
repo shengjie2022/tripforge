@@ -2,6 +2,7 @@ import type {
   Attraction,
   BudgetStyle,
   CityPack,
+  DailyWeather,
   Hotel,
   HotelTier,
   Pace,
@@ -11,6 +12,9 @@ import type {
 } from '../data/types'
 import { dist, haversine, pickMode, scoreAttraction, scoreHotel } from './geo'
 import { findOrigin } from '../data/origins'
+import { parseOpeningHours } from '../data/openingHours'
+import { buildMeals, mealSlotsForWindow, type MealItem } from './meals'
+import { addDays, formatCN, parseISO, weekdayCN } from '../utils/date'
 
 /** 用户输入 */
 export interface TripRequest {
@@ -29,6 +33,19 @@ export interface TripRequest {
   prefs: Tag[]
   /** 是否包含往返大交通预算 */
   includeTransport: boolean
+  /** 出发日期（YYYY-MM-DD），用于标注真实日期、查票价、导出日历 */
+  startDate?: string
+  /** 可选的抵达/返程时刻；用于收紧首日和末日游览窗口。 */
+  arrivalTime?: string
+  departureTime?: string
+  /** 出行时段是否雨季（由天气数据判定）——雨季优先排室内场馆 */
+  rainy?: boolean
+  /** 逐日天气（按天对齐，第 0 项对应第 1 天）—— 供每日行程展示 */
+  dailyWeather?: DailyWeather[]
+  /** 用户在「景点好评榜」里点选的景点 id（优先安排，保证排进行程） */
+  mustVisit?: string[]
+  /** 只安排用户点选的景点，不再自动补充其它景点 */
+  onlyMustVisit?: boolean
 }
 
 /** 一天中的一段行程 */
@@ -36,6 +53,8 @@ export interface DayItem {
   attraction: Attraction
   startTime: string
   endTime: string
+  /** 是否为用户在「景点好评榜」里点选的景点 */
+  picked?: boolean
   /** 从上一个点到这个点的交通 */
   transit?: {
     mode: TransitOption['mode']
@@ -55,8 +74,20 @@ export interface DayPlan {
   transitCost: number
   /** 当日门票合计 */
   ticketCost: number
-  /** 当日餐饮估算 */
+  /** 当日餐饮实测（三餐人均合计 × 人数） */
   foodCost: number
+  /** 当日三餐安排（按当天片区挑店，落在真实空档里） */
+  meals: MealItem[]
+  /**
+   * 三个餐次各自的人均价
+   *
+   * 排不进日程的餐次也在里面 —— 那顿饭你照样得吃。
+   * 餐饮预算按这个口径算，不是只算排出来的（实测：八分之一的行程日只排得出 1-2 餐，
+   * 只按排出来的算，预算会凭空少几百块）。
+   */
+  mealSlotCosts: { breakfast: number; lunch: number; dinner: number }
+  /** 当天天气（没有天气数据时为 undefined） */
+  weather?: DailyWeather
   /** 当日总耗时（小时） */
   hours: number
   zone: string
@@ -70,6 +101,7 @@ export interface LodgingSuggestion {
   /** 距主要景点的平均距离 */
   avgDistance: number
   nights: number
+  rooms: number
   totalCost: number
   alternatives: Hotel[]
 }
@@ -80,6 +112,16 @@ export interface BudgetItem {
   amount: number
   ratio: number
   detail: string
+}
+
+/** 用户点选景点的编排结果 */
+export interface PickResult {
+  /** 点选的景点 id */
+  selected: string[]
+  /** 成功排入行程的景点 id */
+  placed: string[]
+  /** 因天数 / 时长 / 距离限制没能排进去的景点 id */
+  missing: string[]
 }
 
 export interface TripPlan {
@@ -110,7 +152,20 @@ export interface TripPlan {
   warnings: string[]
   /** 最佳出行窗口 */
   bestWindow: string
+  /** 用户点选景点的编排结果（没点选时为 undefined） */
+  picks?: PickResult
 }
+
+/**
+ * 合法的风格 / 节奏取值（外部输入白名单）
+ *
+ * style 与 pace 可能来自被手改过的 URL。
+ *   - 非法 style → BUDGET_RATIO[style] 取到 undefined → `ratio.stay` 直接抛错，整页白屏；
+ *   - 非法 pace  → SPOTS_PER_DAY[pace] 取到 undefined → `x > undefined` 恒为 false，
+ *     于是每天点数与时长上限全部失效（实测 pace='foo' 能排出 5 个点 / 14 小时的一天）。
+ */
+const VALID_STYLES = new Set<BudgetStyle>(['thrifty', 'balanced', 'premium'])
+const VALID_PACES = new Set<Pace>(['packed', 'balanced', 'relaxed'])
 
 /** 各风格的预算分配比例 */
 const BUDGET_RATIO: Record<BudgetStyle, Record<string, number>> = {
@@ -160,6 +215,11 @@ function fmtTime(h: number): string {
 function parseTime(t: string): number {
   const [h, m] = t.split(':').map(Number)
   return h + m / 60
+}
+
+function validClock(value: string | undefined): number | null {
+  if (!value || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return null
+  return parseTime(value)
 }
 
 /**
@@ -223,15 +283,62 @@ const MAX_SPREAD_KM = 15
 function distributeIntoDays(
   attractions: Attraction[],
   days: number,
-  pace: Pace
-): Attraction[][] {
+  pace: Pace,
+  mustIds: Set<string> = new Set(),
+  rainyDays: Array<boolean | undefined> = []
+): { buckets: Attraction[][]; missingMust: Attraction[] } {
   const perDay = SPOTS_PER_DAY[pace]
   const maxHours = DAILY_HOURS[pace]
 
   const buckets: Attraction[][] = Array.from({ length: days }, () => [])
   const bucketsHours: Array<number> = Array.from({ length: days }, () => 0)
+  /** 已经占好位置（含用户点选的点） */
+  const placed = new Set<string>()
+  const weatherFit = (a: Attraction, d: number): number => {
+    if (rainyDays[d] === undefined) return 0
+    const indoor = a.indoor === true || a.tags.includes('indoor')
+    return rainyDays[d] ? (indoor ? 12 : -8) : (indoor ? 0 : 4)
+  }
 
   const clusters = clusterAttractions(attractions)
+
+  /**
+   * 找一个能放下这个点的天。
+   * 约束与自动选点完全一致：每日点数、每日时长、远郊不混市区、夜间点配额、同日间距。
+   */
+  const bestDayFor = (a: Attraction): number => {
+    const far = isFar(a)
+    let target = -1
+    let bestScore = -Infinity
+    for (let d = 0; d < days; d++) {
+      const day = buckets[d]
+      if (day.length + 1 > perDay) continue
+      if (bucketsHours[d] + a.hours > maxHours) continue
+      if (day.length > 0 && far !== day.some(isFar)) continue
+      const dayEvening = day.filter((b) => b.bestTime === 'evening').length
+      if (a.bestTime === 'evening' && dayEvening >= 1) continue
+      const dd = day.length ? Math.max(...day.map((b) => dist(a, b))) : 0
+      if (dd > MAX_SPREAD_KM) continue
+      const score = -dd * 2 - day.length * 1.5 + weatherFit(a, d)
+      if (score > bestScore) {
+        bestScore = score
+        target = d
+      }
+    }
+    return target
+  }
+
+  // ---- 第 0 步：用户点选的点优先占位 ----
+  // 远郊点更难安置（要独占一天），所以先给它们占位，城区点再填剩下的天。
+  const mustItems = attractions.filter((a) => mustIds.has(a.id))
+  const mustOrdered = [...mustItems].sort((a, b) => Number(isFar(b)) - Number(isFar(a)))
+  for (const a of mustOrdered) {
+    const target = bestDayFor(a)
+    if (target < 0) continue
+    buckets[target].push(a)
+    bucketsHours[target] += a.hours
+    placed.add(a.id)
+  }
 
   // 簇的安置顺序：远郊簇优先（它们最挑剔，必须先占位），其次按簇大小降序
   const ordered = [...clusters].sort((a, b) => {
@@ -266,26 +373,30 @@ function distributeIntoDays(
   }
 
   for (const cluster of ordered) {
-    const clusterHours = cluster.reduce((s, x) => s + x.hours, 0)
+    // 用户点选的点已经单独占位，不参与簇安置
+    const fresh = cluster.filter((a) => !placed.has(a.id))
+    if (!fresh.length) continue
+    const clusterHours = fresh.reduce((s, x) => s + x.hours, 0)
     // 簇里只要有一个远郊点，这一簇就整体按远郊簇处理
-    const clusterIsFar = cluster.some(isFar)
+    const clusterIsFar = fresh.some(isFar)
     let target = -1
     let bestScore = -Infinity
 
     for (let d = 0; d < days; d++) {
       const day = buckets[d]
-      if (day.length + cluster.length > perDay) continue
+      if (day.length + fresh.length > perDay) continue
       if (bucketsHours[d] + clusterHours > maxHours) continue
       // 远郊簇只能进远郊日，城区簇只能进城区日
       // 注意：空天允许放任何簇，否则远郊簇永远开不了新的一天
       if (day.length > 0 && clusterIsFar !== day.some(isFar)) continue
-      const spread = spreadIfAdded(day, cluster)
+      const spread = spreadIfAdded(day, fresh)
       if (spread > MAX_SPREAD_KM) continue
       // 偏好：间距更小、当天更空
       let score = -spread * 2 - day.length * 1.5
+        + fresh.reduce((sum, a) => sum + weatherFit(a, d), 0) / fresh.length
       // 每天最多 2 个夜间点 —— 夜里能玩的地方有限，堆多了没有意义
       const dayEveningCount = day.filter((b) => b.bestTime === 'evening').length
-      const clusterEveningCount = cluster.filter((b) => b.bestTime === 'evening').length
+      const clusterEveningCount = fresh.filter((b) => b.bestTime === 'evening').length
       if (dayEveningCount + clusterEveningCount > 1) continue
       score -= (dayEveningCount + clusterEveningCount) * 6
       if (score > bestScore) {
@@ -295,13 +406,14 @@ function distributeIntoDays(
     }
 
     if (target >= 0) {
-      buckets[target].push(...cluster)
+      buckets[target].push(...fresh)
       bucketsHours[target] += clusterHours
+      for (const x of fresh) placed.add(x.id)
       continue
     }
 
     // 整簇放不下 → 拆成单点，逐点找位置
-    for (const item of cluster) {
+    for (const item of fresh) {
       const itemIsFar = isFar(item)
       let itemTarget = -1
       let itemScore = -Infinity
@@ -315,7 +427,7 @@ function distributeIntoDays(
         if (item.bestTime === 'evening' && dayEvening >= 1) continue
         const spread = spreadIfAdded(day, [item])
         if (spread > MAX_SPREAD_KM) continue
-        const score = -spread * 2 - day.length * 1.5
+        const score = -spread * 2 - day.length * 1.5 + weatherFit(item, d)
         if (score > itemScore) {
           itemScore = score
           itemTarget = d
@@ -324,6 +436,7 @@ function distributeIntoDays(
       if (itemTarget >= 0) {
         buckets[itemTarget].push(item)
         bucketsHours[itemTarget] += item.hours
+        placed.add(item.id)
       }
     }
   }
@@ -353,6 +466,9 @@ function distributeIntoDays(
     //    打分：优先点少的天（均衡分布），其次离得近的天
     for (let d = 0; d < days; d++) {
       if (buckets[d].length >= perDay) continue
+      // 每天游玩时长上限 —— 兜底路径以前不查这一条，
+      // 于是「紧凑暴走 11 小时 / 张弛有度 8.5 小时 / 悠闲慢游 6 小时」在真实输出里不成立
+      if (bucketsHours[d] + a.hours > maxHours) continue
       if (buckets[d].length > 0 && buckets[d].some(isFar) !== far) continue
       // 每天最多 2 个夜间点
       if (
@@ -364,7 +480,7 @@ function distributeIntoDays(
       const dd = buckets[d].length
         ? Math.max(...buckets[d].map((b) => dist(a, b)))
         : 0
-      const score = -buckets[d].length * 4 - dd
+      const score = -buckets[d].length * 4 - dd + weatherFit(a, d)
       if (score > bestScore) {
         bestScore = score
         target = d
@@ -373,12 +489,10 @@ function distributeIntoDays(
 
     // 2) 没有合适的 → 找一个完全空的天（空天天然满足间距约束）
     if (target < 0) {
-      for (let d = 0; d < days; d++) {
-        if (buckets[d].length === 0) {
-          target = d
-          break
-        }
-      }
+      const emptyDays = buckets.map((day, d) => ({ day, d }))
+        .filter(({ day }) => day.length === 0 && a.hours <= maxHours)
+        .sort((x, y) => weatherFit(a, y.d) - weatherFit(a, x.d))
+      target = emptyDays[0]?.d ?? -1
     }
 
     // 3) 还是没有合适的 → 放弃这个点。
@@ -396,6 +510,9 @@ function distributeIntoDays(
     if (maxSpread > MAX_SPREAD_KM) {
       continue
     }
+
+    // 兜底也不能突破每天时长上限
+    if (bucketsHours[target] + a.hours > maxHours) continue
 
     buckets[target].push(a)
     bucketsHours[target] += a.hours
@@ -440,7 +557,41 @@ function distributeIntoDays(
     buckets[d] = orderedList
   }
 
-  return buckets
+  const assignedAll = new Set(buckets.flat().map((a) => a.id))
+  const missingMust = mustItems.filter((a) => !assignedAll.has(a.id))
+  return { buckets, missingMust }
+}
+
+/**
+ * 算出「用户点选的这批景点」最少需要几天
+ *
+ * **跑真实引擎**，不另写近似算法。天数从 1 递增，每次都完整跑一遍
+ * generateTripInternal（含自动选点挤占、分天、时间轴、22:30 收工裁切），
+ * 直到 picks.missing 为空。
+ *
+ * 之前试过两种更省事的写法，都不准：
+ *   - 另写一套贪心装箱：漏了「每天最多 1 个夜间点」「远郊不与市区混排」
+ *   - 只跑 distributeIntoDays + scheduleDay：漏了「自动选的点会先占容量」
+ * 两种都会让建议天数比实际少 1-6 天，用户照着改天数还是排不下。
+ *
+ * 与榜单上的提示、以及行程里的警告用的是同一个函数，口径必然一致。
+ */
+export function minDaysForMustVisit(
+  pack: CityPack,
+  request: TripRequest,
+  mustIds: string[]
+): number {
+  if (!mustIds.length) return 0
+  for (let days = 1; days <= 15; days++) {
+    // withSuggest=false：避免与下面的建议天数计算互相递归
+    const plan = generateTripInternal(
+      pack,
+      { ...request, days, mustVisit: mustIds },
+      false
+    )
+    if (!plan.picks || plan.picks.missing.length === 0) return days
+  }
+  return 15
 }
 
 /**
@@ -453,7 +604,17 @@ function distributeIntoDays(
 function scheduleDay(
   items: Attraction[],
   dayStartHour: number,
-  pace: Pace
+  pace: Pace,
+  priorityIds: Set<string> = new Set(),
+  /**
+   * 相邻两点之间的路上时间（小时）
+   *
+   * 没有这个信息就按 0 算 —— 但那样界面会显示「10:00 结束 A、10:00 开始 B」，
+   * 中间那 20 分钟地铁凭空消失，餐点还会排到你在出租车上吃午饭的时段里。
+   */
+  travelBetween?: (prev: Attraction, next: Attraction) => number,
+  dayEndHour = 22.5,
+  dayDate = ''
 ): { items: DayItem[]; hours: number } {
   if (!items.length) return { items: [], hours: 0 }
 
@@ -468,42 +629,82 @@ function scheduleDay(
   const queue: Attraction[] = []
   for (const t of slotOrder) {
     const g = groups.get(t)!
-    g.sort((x, y) => y.rating - x.rating)
+    g.sort((x, y) => {
+      // 用户点选的点排前面 —— 否则可能被 22:30 收工线挤掉
+      const px = priorityIds.has(x.id) ? 1 : 0
+      const py = priorityIds.has(y.id) ? 1 : 0
+      if (px !== py) return py - px
+      return y.rating - x.rating
+    })
     queue.push(...g)
   }
 
   // 起点自适应：若这天的点大多偏夜间，起点提前，避免"整晚都在外面"
   const eveningCount = queue.filter((a) => a.bestTime === 'evening').length
-  const startHour =
+  const startHour = Math.max(dayStartHour,
     eveningCount === queue.length
       ? 15.0
       : eveningCount > queue.length / 2
         ? 13.0
-        : dayStartHour
+        : dayStartHour)
 
   const result: DayItem[] = []
+  // cursor = 上一个排好的点的结束时刻；lastScheduled = 上一个排好的点
   let cursor = startHour
+  let lastScheduled: Attraction | undefined
 
   // 逐个排点。夜间点不按绝对时刻（19:00）钉死，而是排在当天序列的靠后位置，
   // 否则一天全是夜生活时会从 19:00 开始，行程显得荒唐。
   const n = queue.length
   for (let i = 0; i < n; i++) {
     const a = queue[i]
+    const hours = a.openingHours ?? parseOpeningHours(a.openTime)
+    const visitDate = dayDate ? parseISO(dayDate) : null
+    if (visitDate && hours?.closedWeekdays?.includes(visitDate.getDay())) continue
+    if (visitDate && hours?.openWeekdays && !hours.openWeekdays.includes(visitDate.getDay())) continue
     const isEvening = a.bestTime === 'evening'
+
+    // 到达这个点的时间：上一个点结束 → 路上花多久 → 饭点避让
+    // 路上时间是真实存在的，不能被时间轴吃掉 ——
+    // 否则界面会显示「10:00 结束 A、10:00 开始 B」，中间那段地铁凭空消失。
+    let arrive = cursor
+    if (lastScheduled) {
+      const travel = travelBetween ? travelBetween(lastScheduled, a) : 0
+      arrive = cursor + travel
+      if (pace === 'packed') arrive += 0.3
+    }
+    // 午饭 / 晚饭时间：赶路撞上饭点，就等吃完再走下一站
+    if (arrive >= 11.5 && arrive < 13) arrive = 13
+    if (arrive >= 17.5 && arrive < 18.8) arrive = 18.8
+
     // 夜间点：排在当天 60%-80% 的位置处开始
     let start: number
     if (isEvening) {
-      const span = Math.max(2.5, 22.5 - startHour)
+      const span = Math.max(2.5, dayEndHour - startHour)
       const offset = span * (0.58 + 0.2 * ((i - Math.floor(n * 0.6)) / Math.max(1, n)))
-      start = Math.max(cursor, startHour + offset)
+      start = Math.max(arrive, startHour + offset)
     } else {
-      start = Math.max(cursor, SLOT_START[a.bestTime])
+      start = Math.max(arrive, SLOT_START[a.bestTime])
     }
-    // 晚间点最晚 21:00 开始，避免排到凌晨
-    if (isEvening && start > 21) start = 21
+    const opening = hours?.open && hours.close
+      ? {
+        open: parseTime(hours.open),
+        close: parseTime(hours.close) <= parseTime(hours.open)
+          ? parseTime(hours.close) + 24
+          : parseTime(hours.close),
+      }
+      : null
+    if (opening) start = Math.max(start, opening.open)
+    // 晚间点最晚 21:00 开始，避免排到凌晨。
+    // 注意不能直接把 start 压回 21 —— 若 arrive（到达这个点的时刻）已经过了 21 点，
+    // 压回去会让这个点的开始时间早于到达时刻，时间轴倒流。
+    // 所以钳位之后还要抬回 arrive，让后面的 22.5 收工检查去决定跳过还是截断。
+    if (isEvening && start > 21) start = Math.max(arrive, opening?.open ?? 0, 21)
+    if (hours?.lastEntry && start > parseTime(hours.lastEntry)) continue
     // 一天最晚 22:30 结束
-    if (start + a.hours > 22.5) {
-      const remaining = 22.5 - start
+    const close = Math.min(dayEndHour, opening?.close ?? dayEndHour)
+    if (start + a.hours > close) {
+      const remaining = close - start
       if (remaining < 0.5) continue
       const end = start + Math.min(a.hours, remaining)
       result.push({
@@ -512,6 +713,7 @@ function scheduleDay(
         endTime: fmtTime(end),
       })
       cursor = end
+      lastScheduled = a
       continue
     }
     const end = start + a.hours
@@ -521,10 +723,7 @@ function scheduleDay(
       endTime: fmtTime(end),
     })
     cursor = end
-    // 午饭 / 晚饭时间
-    if (cursor >= 11.5 && cursor < 13) cursor = 13
-    if (cursor >= 17.5 && cursor < 18.8) cursor = 18.8
-    if (pace === 'packed') cursor += 0.3
+    lastScheduled = a
   }
 
   const hours = result.length
@@ -558,9 +757,26 @@ function estimateLongDistance(
 } {
   const overseas = pack.city.overseas
   const origin = findOrigin(request.origin)
-  const km = origin
-    ? Math.round(haversine(origin.coordinates, pack.city.coordinates))
-    : null
+  const coords = pack.city.coordinates
+  const km =
+    origin && coords ? Math.round(haversine(origin.coordinates, coords)) : null
+
+  if (km === null) {
+    return {
+      arrival: {
+        mode: '待确定出发地',
+        cost: 0,
+        duration: '待确认',
+        note: '选择可定位的出发地后，才能估算往返大交通费用与时长',
+      },
+      departure: {
+        mode: '待确定',
+        cost: 0,
+        duration: '待确认',
+        note: '返程方式取决于出发地与实际车次或航班',
+      },
+    }
+  }
 
   if (overseas) {
     const est = km
@@ -618,7 +834,9 @@ function estimateLongDistance(
     mode = '高铁 / 城际动车'
     duration = '约 1.5-3 小时'
     note = `直线 ${distance.toLocaleString()} km，高铁班次密集。提前 15 天买票有折扣，临近出发也常有特价。直达优先，别选需要中转的车次`
-  } else if (distance < 1000) {
+  } else if (distance < 800) {
+    // 阈值必须与 fare.ts 的排序阈值一致（都是 800km）——
+    // 否则同一张卡片上会出现「高铁为主，直飞为辅」但票价列表第一条是飞机
     mode = '高铁为主，直飞为辅'
     duration = '约 3-6 小时'
     note = `直线 ${distance.toLocaleString()} km。高铁约 4-5 小时且市中心直达；直飞约 1.5 小时但要算上往返机场与提前值机。带行李或赶时间选高铁，纯粹省时间选直飞`
@@ -644,21 +862,71 @@ function estimateLongDistance(
   }
 }
 
-/** 生成完整攻略 */
-export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
+/**
+ * 生成完整攻略
+ *
+ * withSuggest=false 时不计算「建议天数」——
+ * 供 minDaysForMustVisit 内部调用，避免两者互相递归。
+ */
+function generateTripInternal(
+  pack: CityPack,
+  request: TripRequest,
+  withSuggest: boolean
+): TripPlan {
   const { city, attractions, hotels, transit } = pack
-  const days = Math.max(1, Math.min(15, request.days))
+  // 外部输入统一在引擎边界上归一化（理由见 VALID_STYLES 的注释）：
+  //   - style / pace：查表取不到会让硬约束静默失效
+  //   - days：必须取整 —— Array.from({length: 3.5}) 只有 3 个元素，
+  //     但循环条件是 d < days 会走到下标 3，buckets[3] 是 undefined，直接抛错白屏
+  //   - travelers / budget：0.5 人、1.5 元这类退化值会让「高出 257900%」这种文案出现
+  const style: BudgetStyle = VALID_STYLES.has(request.style) ? request.style : 'balanced'
+  const pace: Pace = VALID_PACES.has(request.pace) ? request.pace : 'balanced'
+  const days = Number.isFinite(request.days)
+    ? Math.max(1, Math.min(15, Math.round(request.days)))
+    : 1
+  // 预算下限对齐表单滑块（1000 元）——
+  // 否则会出现「比你设的 2 元高出 255500%」这种失去意义的文案
+  const budget = Number.isFinite(request.budget)
+    ? Math.max(1000, Math.round(request.budget))
+    : 1000
+  const travelers = Number.isFinite(request.travelers)
+    ? Math.max(1, Math.min(10, Math.round(request.travelers)))
+    : 1
+  request = { ...request, style, pace, days, budget, travelers }
+  // 出发日期（缺省或非法就不标真实日期）
+  // startDate 来自 URL / 表单，是外部输入，引擎边界上再校验一次
+  const startDate =
+    request.startDate && parseISO(request.startDate) ? request.startDate : undefined
+  const arrivalTime = validClock(request.arrivalTime)
+  const departureTime = validClock(request.departureTime)
+  const rainyDays = Array.from({ length: days }, (_, d) => {
+    const date = startDate ? addDays(startDate, d) : undefined
+    return date ? request.dailyWeather?.find((w) => w.date === date)?.rainy : undefined
+  })
+  const selectionRainy = rainyDays.some((rainy) => rainy !== undefined)
+    ? rainyDays.some((rainy) => rainy === true)
+    : request.rainy === true
+
+  // 用户在「景点好评榜」里点选的景点：优先安排，且不参与自动选点的名额竞争
+  const mustIds = new Set(request.mustVisit ?? [])
+  const mustItems = attractions.filter((a) => mustIds.has(a.id))
+  const onlyMust = request.onlyMustVisit === true && mustItems.length > 0
+  // 自动选点的候选：排除用户点选的点（它们单独优先占位）
+  const autoCandidates = onlyMust ? [] : attractions.filter((a) => !mustIds.has(a.id))
 
   // 1) 打分
-  const scored = attractions
-    .map((a) => ({ a, s: scoreAttraction(a, request.prefs, city, request.month) }))
+  const scored = autoCandidates
+    .map((a) => ({
+      a,
+      s: scoreAttraction(a, request.prefs, city, request.month, selectionRainy),
+    }))
     .sort((x, y) => y.s - x.s)
 
   // 选点：按簇来选，避免远郊点被选中却和市区点挤在同一天
   //  1) 先把全部景点聚成地理簇
   //  2) 远郊簇（离市中心 >18km）优先保留，每个远郊簇独占一天
   //  3) 剩余天数用市区簇按分数填充
-  const allClusters = clusterAttractions(attractions)
+  const allClusters = clusterAttractions(autoCandidates)
   const scoreOf = new Map(scored.map((x) => [x.a.id, x.s]))
   const clusterScore = (c: Attraction[]) =>
     c.reduce((s, a) => s + (scoreOf.get(a.id) ?? 0), 0) / c.length
@@ -741,7 +1009,7 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
   // 远郊天数还有富余时才补。
   const pickedIds = new Set(picked.map((a) => a.id))
   const spareFarDays = maxFarDays - farDaysUsed
-  const farSignatures = attractions.filter(
+  const farSignatures = autoCandidates.filter(
     (a) => a.signature && isFar(a) && !pickedIds.has(a.id)
   )
   if (spareFarDays > 0 && farSignatures.length) {
@@ -749,21 +1017,59 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
     for (const s of extra) picked.push(s)
     farDaysUsed += 1
   }
-  for (const s of attractions.filter((a) => a.signature && !isFar(a))) {
+  for (const s of autoCandidates.filter((a) => a.signature && !isFar(a))) {
     if (!picked.includes(s)) picked.push(s)
   }
 
-  // 2) 分天
-  const buckets = distributeIntoDays(picked, days, request.pace)
+  // 用户点选的点最优先，其余景点围着它们编排
+  const finalPicked = [...mustItems, ...picked]
+
+  // 2) 分天：用户点选的点优先占位
+  const { buckets, missingMust: noRoom } = distributeIntoDays(
+    finalPicked,
+    days,
+    request.pace,
+    mustIds,
+    rainyDays
+  )
 
   // 3) 排时间轴 + 算交通
+  //
+  // 分两趟：第一趟只排景点，第二趟才挂餐点。
+  // 原因是餐点要知道「全行程的片区」——空白天没有景点可参考，
+  // 得用整趟行程的片区兜底，否则空白天会一张嘴都报不出来。
   const dayPlans: DayPlan[] = []
   let totalTransitCost = 0
   let totalTicketCost = 0
 
+  const dayDrafts: {
+    items: DayItem[]
+    transitCost: number
+    ticketCost: number
+    minutesTotal: number
+  }[] = []
+
   for (let d = 0; d < days; d++) {
     const raw = buckets[d] ?? []
-    const { items } = scheduleDay(raw, 9.0, request.pace)
+    // 路上时间：排时间轴和算交通费用的是同一份，不能各算各的
+    const travelMemo = new Map<string, number>()
+    const travelBetween = (prev: Attraction, next: Attraction): number => {
+      const key = `${prev.id}>${next.id}`
+      const hit = travelMemo.get(key)
+      if (hit !== undefined) return hit / 60
+      const m = pickMode(dist(prev, next), transit, { hurry: request.pace === 'packed' })
+      travelMemo.set(key, m.minutes)
+      return m.minutes / 60
+    }
+    const firstDayStart = d === 0 && arrivalTime !== null ? Math.max(9, arrivalTime + 2) : 9
+    const lastDayEnd = d === days - 1 && departureTime !== null
+      ? Math.min(22.5, departureTime - 3)
+      : 22.5
+    const dayDate = startDate ? addDays(startDate, d) : ''
+    const { items } = scheduleDay(raw, firstDayStart, request.pace, mustIds, travelBetween, lastDayEnd, dayDate)
+    for (const it of items) {
+      if (mustIds.has(it.attraction.id)) it.picked = true
+    }
 
     let transitCost = 0
     let ticketCost = 0
@@ -771,42 +1077,105 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
     let minutesTotal = 0
 
     for (const it of items) {
-      ticketCost += it.attraction.ticket
+      ticketCost += it.attraction.ticket * travelers
       if (prev) {
         const dkm = dist(prev, it.attraction)
         const m = pickMode(dkm, transit, { hurry: request.pace === 'packed' })
         it.transit = {
           mode: m.mode,
           minutes: m.minutes,
-          cost: m.cost,
+          cost: m.cost * (m.mode === 'taxi' || m.mode === 'car' ? Math.ceil(travelers / 4) : travelers),
           distanceKm: Math.round(dkm * 10) / 10,
           note: m.option.note,
         }
-        transitCost += m.cost
+        transitCost += it.transit.cost
         minutesTotal += m.minutes
       }
       prev = it.attraction
     }
 
-    const playHours = items.reduce((s, i) => s + i.attraction.hours, 0)
-    const dayHours = playHours + minutesTotal / 60
-    const zones = [...new Set(items.map((i) => i.attraction.zone))]
-    const foodCost = FOOD_PER_DAY[request.style] * request.travelers
-
     totalTransitCost += transitCost
     totalTicketCost += ticketCost
+    dayDrafts.push({ items, transitCost, ticketCost, minutesTotal })
+  }
+
+  // 全行程片区：空白天选餐的兜底依据
+  const tripZones = [
+    ...new Set(dayDrafts.flatMap((d) => d.items.map((i) => i.attraction.zone))),
+  ]
+  // 整座城市都没有餐厅数据时，餐饮退回按风格估算，别让预算凭空少一块
+  const hasFoodData = pack.foods.length > 0
+  let totalFoodCost = 0
+  // 这趟行程已经用过的菜名 —— 避免三天都吃同一家
+  const usedFoods: string[] = []
+
+  for (let d = 0; d < days; d++) {
+    const draft = dayDrafts[d]
+    const { items, transitCost, ticketCost, minutesTotal } = draft
+    // 这一天对应的真实日期
+    const dayDate = startDate ? addDays(startDate, d) : ''
+
+    // 用**实际排出的**时长，不是景点的名义时长 ——
+    // 被 22:30 收工线截断的景点只玩了实际那么久，按名义算会虚高（实测最多 3.07h），
+    // 还会误触发「一天超过 10 小时」的体力透支告警
+    const playHours = items.reduce(
+      (s, i) => s + (parseTime(i.endTime) - parseTime(i.startTime)),
+      0
+    )
+    const dayHours = playHours + minutesTotal / 60
+    const zones = [...new Set(items.map((i) => i.attraction.zone))]
+
+    // 餐点：按当天片区挑店，落在当天的真实空档里
+    // 空档 = 没在参观、也没在路上 —— 只避开参观时段的话，
+    // 午饭会被排到「正坐着地铁从 A 赶去 B」的那 20 分钟里（实测 166 处重叠）。
+    const busy: { start: number; end: number }[] = items.map((it) => ({
+      start: parseTime(it.startTime),
+      end: parseTime(it.endTime),
+    }))
+    for (let i = 1; i < items.length; i++) {
+      const tr = items[i].transit
+      if (!tr || tr.minutes <= 0) continue
+      const from = parseTime(items[i - 1].endTime)
+      busy.push({ start: from, end: from + tr.minutes / 60 })
+    }
+    const mealWindow = {
+      start: d === 0 && arrivalTime !== null ? arrivalTime + 2 : 0,
+      end: d === days - 1 && departureTime !== null ? departureTime - 3 : 24,
+    }
+    const { meals, slotCosts } = buildMeals(pack, {
+      zones,
+      tripZones,
+      busy,
+      usedFoods,
+      available: mealWindow,
+    })
+    for (const m of meals) usedFoods.push(m.name)
+    // 排不进日程的餐次也要计钱 —— 那顿饭你照样得吃。
+    // 只按「排出来的」算，预算会凭空少几百块，超支告警也跟着失真。
+    const foodCost = hasFoodData
+      ? (slotCosts.breakfast + slotCosts.lunch + slotCosts.dinner) *
+        Math.max(1, request.travelers)
+      : Math.round(FOOD_PER_DAY[request.style] * mealSlotsForWindow(mealWindow).length / 3) * request.travelers
+    totalFoodCost += foodCost
 
     dayPlans.push({
       day: d + 1,
-      dateLabel: `第 ${d + 1} 天`,
+      dateLabel: startDate
+        ? `第 ${d + 1} 天 · ${formatCN(dayDate)}（${weekdayCN(dayDate)}）`
+        : `第 ${d + 1} 天`,
       title: zones.length ? zones.join(' · ') : '自由活动',
       items,
+      meals,
+      mealSlotCosts: slotCosts,
+      // 按日期挂载，不是按数组下标 ——
+      // 下标挂载在天气少一天时会整体错位（11 月 30 日显示成 12 月 1 日的天气，还不报错）
+      weather: request.dailyWeather?.find((w) => w.date === dayDate),
       transitCost,
       ticketCost,
       foodCost,
       hours: Math.round(dayHours * 10) / 10,
       zone: zones[0] ?? '',
-      note: buildDayNote(items, request.pace),
+      note: buildDayNote(items, request.pace, meals, hasFoodData),
     })
   }
 
@@ -814,7 +1183,9 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
   const ratio = BUDGET_RATIO[request.style]
   const nights = Math.max(1, days - 1)
   const stayBudget = request.budget * ratio.stay
-  const budgetPerNight = stayBudget / nights
+  // 双人一间；用整组所需房数选择住宿档次和计算总费用。
+  const rooms = Math.ceil(travelers / 2)
+  const budgetPerNight = stayBudget / (nights * rooms)
   const targetTier = deriveTier(budgetPerNight)
 
   // 5) 住宿推荐
@@ -837,7 +1208,8 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
               10
           ) / 10,
         nights,
-        totalCost: Math.round(best.price * nights),
+         rooms,
+         totalCost: Math.round(best.price * nights * rooms),
         alternatives,
       }
     : {
@@ -845,6 +1217,7 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
         reason: '暂无住宿数据',
         avgDistance: 0,
         nights,
+         rooms,
         totalCost: 0,
         alternatives: [],
       }
@@ -859,7 +1232,7 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
       label: '住宿',
       amount: Math.round(stayBudget),
       ratio: ratio.stay,
-      detail: `${nights} 晚 × ${best ? best.price : 0} 元（${best ? best.zone : ''}）`,
+       detail: `${nights} 晚 × ${rooms} 间 × ${best ? best.price : 0} 元（${best ? best.zone : ''}）`,
     },
     {
       key: 'transit',
@@ -875,7 +1248,9 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
       label: '餐饮',
       amount: Math.round(request.budget * ratio.food),
       ratio: ratio.food,
-      detail: `约 ${FOOD_PER_DAY[request.style] * request.travelers} 元/天 × ${days} 天`,
+      detail: hasFoodData
+        ? `按当天三餐人均实测（排不进日程的餐次按均价计），日均约 ${Math.round(totalFoodCost / Math.max(1, days))} 元（全程约 ${totalFoodCost} 元）`
+        : `约 ${FOOD_PER_DAY[request.style] * request.travelers} 元/天 × ${days} 天`,
     },
     {
       key: 'ticket',
@@ -899,19 +1274,79 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
     transit.find((t) => t.mode === 'metro') ?? transit.find((t) => t.mode === 'bus') ?? transit[0]
 
   // 8) 实测估算
+  // 往返大交通必须算进来：预算明细里「交通」那一项本来就写着「含往返大交通」，
+  // 拿一个不含大交通的数去跟含大交通的预算比，超支告警就是摆设
+  // （实测：成都 2 人 premium，真实约 9500 元，预算 6000 元却一声不吭）。
+  const longDistanceCost = request.includeTransport ? arrival.cost : 0
   const estimatedCost =
     lodging.totalCost +
     Math.round(totalTransitCost) +
-    Math.round(FOOD_PER_DAY[request.style] * request.travelers * days) +
-    totalTicketCost
+    totalFoodCost +
+    totalTicketCost +
+    longDistanceCost
 
   const bestWindow = computeBestWindow(city, request.month)
 
   const tips = buildTips(pack, request, best, dayPlans)
   const warnings = buildWarnings(pack, request, dayPlans)
+  if (request.includeTransport && arrival.mode === '待确定出发地') {
+    warnings.push('尚未确定可定位的出发地，预估总花费暂未计入往返大交通')
+  }
+  if (arrivalTime !== null) warnings.push('首日按抵达后预留 2 小时进城再开始游览，实际请按航班或车次调整')
+  if (departureTime !== null) warnings.push('末日按返程前预留 3 小时结束游览，实际请按机场或车站位置调整')
+  // 实测总价明显超预算时要说实话 —— 之前餐饮用风格常量，看不出超支
+  if (estimatedCost > request.budget * 1.12) {
+    // 预算为 0 时百分比没有意义（会算出 Infinity%）
+    const over = request.budget > 0
+      ? `，比你设的 ${request.budget.toLocaleString()} 元高出 ${Math.round(
+          ((estimatedCost - request.budget) / request.budget) * 100
+        )}%`
+      : ''
+    warnings.push(
+      `按行程实测估算共 ${estimatedCost.toLocaleString()} 元（含往返大交通 ${longDistanceCost.toLocaleString()} 元）${over}。可以砍掉几天的门票、换更便宜的住宿，或把人数调小`
+    )
+  }
+
+  // 点选结果：哪些排进去了、哪些没排进去
+  const placedIds = new Set(dayPlans.flatMap((d) => d.items.map((i) => i.attraction.id)))
+  const missingMust = mustItems.filter((a) => !placedIds.has(a.id))
+  const picks: PickResult | undefined = mustItems.length
+    ? {
+        selected: mustItems.map((a) => a.id),
+        placed: mustItems.filter((a) => placedIds.has(a.id)).map((a) => a.id),
+        missing: missingMust.map((a) => a.id),
+      }
+    : undefined
+  if (missingMust.length) {
+    const need = withSuggest
+      ? minDaysForMustVisit(
+          pack,
+          request,
+          mustItems.map((a) => a.id)
+        )
+      : 0
+    // 区分两种排不进去的原因
+    const noRoomIds = new Set(noRoom.map((a) => a.id))
+    const timeCut = missingMust.filter((a) => !noRoomIds.has(a.id))
+    const blocked = missingMust.filter((a) => noRoomIds.has(a.id))
+    const reasons: string[] = []
+    if (blocked.length) {
+      reasons.push(`${blocked.map((a) => a.name).join('、')} 受每天游玩时长和同日直线距离限制，放不进任何一天`)
+    }
+    if (timeCut.length) {
+       reasons.push(`${timeCut.map((a) => a.name).join('、')} 排进了当天，但受开放日期、营业时间或返程时刻限制未能游览`)
+    }
+    warnings.push(
+      `你点的景点没能全部排进这 ${days} 天（${reasons.join('；')}）。` +
+        (need > 0 ? `建议把天数调到 ${need} 天，` : '建议增加天数，') +
+        `或少选 ${missingMust.length} 个景点。`
+    )
+  }
 
   return {
-    request: { ...request, days },
+    // startDate 用清洗后的值：原来把原始值又塞了回去，
+    // 于是日历导出能拿到 "not-a-date" 这种非法日期，产出 notadateT090000 这种非法时间戳
+    request: { ...request, days, startDate },
     cityName: city.name,
     days: dayPlans,
     lodging,
@@ -931,14 +1366,20 @@ export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
             : cityTransitOption.mode === 'bus'
               ? '公交为主'
               : '混合出行',
-        dailyCost: cityTransitOption.dailyCost * request.travelers,
+         dailyCost: cityTransitOption.dailyCost,
         note: cityTransitOption.note,
       },
     },
     tips,
     warnings,
     bestWindow,
+    picks,
   }
+}
+
+/** 生成完整攻略 */
+export function generateTrip(pack: CityPack, request: TripRequest): TripPlan {
+  return generateTripInternal(pack, request, true)
 }
 
 function computeCentroid(list: Attraction[]): { x: number; y: number } {
@@ -949,7 +1390,13 @@ function computeCentroid(list: Attraction[]): { x: number; y: number } {
   }
 }
 
-function buildDayNote(items: DayItem[], pace: Pace): string {
+function buildDayNote(
+  items: DayItem[],
+  pace: Pace,
+  meals?: MealItem[],
+  /** 这座城市有没有餐厅数据 —— 没有的话就不该出现任何餐点提示 */
+  hasFoodData = true
+): string {
   if (!items.length) {
     return '留白日：适合睡懒觉、在周边小范围 city walk，或用来补前面没逛完的点'
   }
@@ -962,6 +1409,19 @@ function buildDayNote(items: DayItem[], pace: Pace): string {
   if (evening) notes.push(`晚间安排「${evening.attraction.name}」，别错过最佳时段`)
   if (indoor) notes.push(`「${indoor.attraction.name}」是室内，雨天或暴晒天可作备选`)
   if (items.length >= 4) notes.push('同一天点位偏多，删掉一个也能让体验变好')
+  const hasEveningFood = items.some(
+    (i) => i.attraction.tags.includes('food') && i.attraction.bestTime === 'evening'
+  )
+  if (hasEveningFood) notes.push('晚上还有美食街 / 夜市，吃完饭能再逛一轮吃小吃')
+  if (hasFoodData && meals) {
+    if (meals.length === 0) {
+      notes.push('这天行程排得太满，三餐都挤不进去，路上自己解决（餐饮费已按三餐均价计入预算）')
+    } else if (meals.length < 3) {
+      notes.push(
+        `这天排得太满，只塞得下 ${meals.length} 餐，中间可以随时补点小吃（其余餐次已按均价计入预算）`
+      )
+    }
+  }
   return notes.join('；') || '按推荐顺序走即可'
 }
 

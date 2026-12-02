@@ -8,6 +8,12 @@ export function dist(a: { x: number; y: number }, b: { x: number; y: number }): 
 }
 
 /** 经纬度球面距离（km） */
+/**
+ * 两点间大圆距离（km）
+ *
+ * **入参顺序固定为 [纬度, 经度]（lat, lng）**。
+ * City.coordinates 与 OriginCity.coordinates 都必须按这个顺序存。
+ */
 export function haversine(
   a: [number, number],
   b: [number, number]
@@ -119,7 +125,9 @@ export function scoreAttraction(
   a: Attraction,
   prefs: string[],
   city: City,
-  month: number
+  month: number,
+  /** 该目的地当时段是否雨季（降水日占比高） */
+  rainy: boolean = false
 ): number {
   let score = a.rating * 10
 
@@ -141,6 +149,19 @@ export function scoreAttraction(
     if (a.indoor || a.tags.includes('indoor')) score += 6
   } else {
     score += 5
+  }
+
+  // 雨季：优先室内场馆，压低纯户外的点
+  // （下雨天去爬山大峡谷是自找罪受，博物馆茶馆才是正解）
+  if (rainy) {
+    if (a.indoor) score += 20
+    else if (
+      a.tags.includes('nature') ||
+      a.tags.includes('mountain') ||
+      a.tags.includes('water')
+    ) {
+      score -= 9
+    }
   }
 
   // 标志性景点保底加权，保证每个城市有"非去不可"的点

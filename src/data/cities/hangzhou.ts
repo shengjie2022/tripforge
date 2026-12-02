@@ -33,7 +33,7 @@ export const hangzhou: CityPack = {
       '杭州地铁已通 1/2/3/4/5/6/7/8/9/16/19 号线：1 号线串起龙翔桥、凤起路、武林广场与火车东站，7 号线在吴山广场站下车即到河坊街，4 号线黄龙洞站是进灵隐、九溪的换乘点，2 号线良渚站可直达良渚博物院。萧山机场在市区东南约 30km，地铁 7 号线到机场站约 40 分钟。共享单车在湖滨与钱江新城最方便，西湖环湖部分路段禁止骑行。',
     tags: ['nature', 'water', 'food', 'history', 'photo', 'relax', 'art', 'shopping'],
     overseas: false,
-    coordinates: [120.161, 30.2545],
+    coordinates: [30.2545, 120.161],
   },
   attractions: [
     {

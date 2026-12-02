@@ -32,7 +32,7 @@ export const beijing: CityPack = {
       '北京地铁线网极密，1/2/4/5/8/13/14/15/16 号线覆盖几乎所有核心景区，3 元起步按里程计价；八达岭长城可从清河站或北京北站乘市郊铁路 S2 线直达，35-45 分钟一班；北京南/北京西/清河站通高铁，首都机场与大兴机场均有地铁直达。',
     tags: ['history', 'food', 'art', 'shopping', 'family', 'photo', 'night'],
     overseas: false,
-    coordinates: [116.4074, 39.9042],
+    coordinates: [39.9042, 116.4074],
   },
   attractions: [
     {

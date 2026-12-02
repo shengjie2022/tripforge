@@ -32,7 +32,7 @@ export const chongqing: CityPack = {
       '重庆没有地铁，只有轨道交通：1/2/3/4/5/6/9/10/12 号线及环线覆盖主城核心区，2 号线李子坝站"穿楼"而過是名场面，起步 2 元、最远 7 元；重庆北站与重庆西站通全国高铁，江北机场在主城北面约 25km，10 号线可直达航站楼。',
     tags: ['food', 'night', 'photo', 'local', 'nature', 'history'],
     overseas: false,
-    coordinates: [106.577, 29.5592],
+    coordinates: [29.5592, 106.577],
   },
   attractions: [
     {

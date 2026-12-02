@@ -33,7 +33,7 @@ export const dali: CityPack = {
       '大理没有地铁，城区靠公交、出租车和网约车，环洱海最省事的是包车或租车骑行；洱海生态廊道禁止机动车进入，只能步行或骑车。下关的大理站有普速列车和动车，昆明到大理动车约 2 小时。古城内多数路段对外来车辆限行，打车要在南门、东门等出口接单。',
     tags: ['nature', 'water', 'relax', 'photo', 'local', 'food', 'history'],
     overseas: false,
-    coordinates: [100.161, 25.693],
+    coordinates: [25.693, 100.161],
   },
   attractions: [
     {

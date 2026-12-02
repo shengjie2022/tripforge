@@ -119,8 +119,8 @@ export interface City {
   tags: Tag[]
   /** 是否境外（影响大交通与签证提示） */
   overseas: boolean
-  /** 真实经纬度（用于估算与出发地的飞行距离） */
-  coordinates: [number, number]
+  /** 真实经纬度，顺序固定为 [纬度, 经度]（lat, lng），与 haversine 的入参一致 */
+  coordinates?: [number, number]
 }
 
 /** 景点 */
@@ -138,6 +138,14 @@ export interface Attraction {
   /** 门票价格（元），0 表示免费 */
   ticket: number
   openTime: string
+  /** 可用于排程的明确营业时段；复杂季节与节假日规则仍以 openTime 提示为准。 */
+  openingHours?: {
+    open?: string
+    close?: string
+    lastEntry?: string
+    openWeekdays?: number[]
+    closedWeekdays?: number[]
+  }
   bestTime: TimeSlot
   /** 口碑评分 1-5 */
   rating: number
@@ -195,3 +203,96 @@ export interface CityPack {
 
 /** 全部城市的索引 */
 export type CityRegistry = Record<string, CityPack>
+
+/* ------------------------------------------------------------------ *
+ * 目的地实景图（数据源：Wikimedia Commons）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 一张实景图
+ *
+ * Wikimedia 的图片几乎都是 CC-BY / CC-BY-SA / 公有领域，
+ * **必须署名**，所以 author / license 字段是必填的，不要省略。
+ */
+export interface PhotoItem {
+  /** 缩略图 URL（宽约 900px，直接可用于 <img src>） */
+  url: string
+  /** Commons 原始文件页（点开看大图和授权全文） */
+  pageUrl: string
+  /** 图片标题（已去掉 "File:" 前缀） */
+  title: string
+  /** 作者署名（已去掉 HTML 标签） */
+  author: string
+  /** 许可协议短名，如 CC BY-SA 4.0 / Public domain */
+  license: string
+  /** 命中这张图的查询词，用于说明「这张图对应什么」 */
+  term: string
+}
+
+/* ------------------------------------------------------------------ *
+ * 逐日天气
+ * ------------------------------------------------------------------ */
+
+/**
+ * 某一天的天气
+ *
+ * 放在共享类型里，是因为引擎（DayPlan）、天气接口、界面三处都要用。
+ */
+export interface DailyWeather {
+  /** YYYY-MM-DD（行程里的那一天） */
+  date: string
+  /** 最高气温 ℃ */
+  high: number
+  /** 最低气温 ℃ */
+  low: number
+  /** 当日降水量 mm */
+  precip: number
+  /** 降水概率 %；常年值没有这个概念，为 null */
+  prob: number | null
+  /** 当日是否有降水 */
+  rainy: boolean
+  /** 天气图标 */
+  icon: string
+  /** 一句话描述，如「可能有雨」 */
+  label: string
+  /**
+   * 这个数字的来源：
+   *   - `预报`：出发日期在未来 16 天内，取的是 Open-Meteo 的精确预报
+   *   - `常年值`：往年同期的实测均值（ERA5 再分析数据）
+   *
+   * 两者混用时**逐日标注**，不让用户以为整趟都是同一种口径。
+   */
+  source: '预报' | '常年值'
+}
+
+/* ------------------------------------------------------------------ *
+ * 大交通票价估算
+ * ------------------------------------------------------------------ */
+
+/** 大交通方式 */
+export type LongDistanceMode = 'train' | 'highspeed' | 'flight'
+
+/**
+ * 一个席别/舱位的票价估算
+ *
+ * 注意：这是**按里程推算的量级区间**，不是实时票价。
+ * 12306 没有公开 API，且不返回 CORS 头，纯前端拿不到实时票价，
+ * 所以这里给区间 + 官方查询直达链接，由用户自己确认真实票价。
+ */
+export interface FareQuote {
+  mode: LongDistanceMode
+  /** 中文名，如「高铁」 */
+  label: string
+  /** 席别 / 舱位，如「二等座」 */
+  seat: string
+  /** 单人票价下限（元） */
+  low: number
+  /** 单人票价上限（元） */
+  high: number
+  /** 官方实时查询入口名，如「去 12306 查」 */
+  queryName: string
+  /** 官方实时查询直达链接 */
+  queryUrl: string
+  /** 补充说明（如「需中转」） */
+  note: string
+}

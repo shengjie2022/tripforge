@@ -6,26 +6,43 @@
  *
  * 填了 Key 之后，额外做两件事：
  *   1. 让大模型基于已算好的行程数据，写一段更有人味的「出行提示」
- *   2. 让大模型为某个具体景点补一条本地化的额外提醒
+ *   2. 让大模型为内置 16 城之外的目的地生成城市资料（见 cityBuilder.ts）
  *
- * Key 只保存在浏览器 localStorage，不会上传到任何第三方服务器；
+ * Key 保存在浏览器 localStorage，并发送到用户填写的接口服务商；
  * 请求由浏览器直接发往用户自己填的 baseUrl。
+ *
+ * 支持两种接口协议：
+ *   - openai：OpenAI 兼容（OpenAI / DeepSeek / 通义 / 智谱 / MiniMax 开放平台 ...）
+ *   - anthropic：Anthropic 兼容（Claude 官方 / 各类 Claude Code 中转）
  */
+
+/** 接口协议 */
+export type AIProtocol = 'openai' | 'anthropic'
 
 export interface AIConfig {
   baseUrl: string
   apiKey: string
   model: string
+  protocol: AIProtocol
+}
+
+export const AI_PROTOCOL_LABELS: Record<AIProtocol, string> = {
+  openai: 'OpenAI 兼容',
+  anthropic: 'Anthropic 兼容',
 }
 
 const STORAGE_KEY = 'tripforge.ai.config'
+let sessionConfig: AIConfig | null | undefined
 
 export function loadAIConfig(): AIConfig | null {
+  if (sessionConfig !== undefined) return sessionConfig
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return null
     const cfg = JSON.parse(raw) as AIConfig
-    if (!cfg?.apiKey || !cfg?.baseUrl) return null
+    if (typeof cfg?.apiKey !== 'string' || !cfg.apiKey || typeof cfg.baseUrl !== 'string' || !cfg.baseUrl || typeof cfg.model !== 'string') return null
+    // 老版本存的配置没有 protocol 字段，补默认
+    if (!cfg.protocol) cfg.protocol = 'openai'
     return cfg
   } catch {
     return null
@@ -33,9 +50,11 @@ export function loadAIConfig(): AIConfig | null {
 }
 
 export function saveAIConfig(cfg: AIConfig | null) {
+  sessionConfig = cfg
   try {
     if (!cfg) localStorage.removeItem(STORAGE_KEY)
     else localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg))
+    sessionConfig = undefined
   } catch {
     /* localStorage 不可用时静默降级 */
   }
@@ -45,40 +64,155 @@ export function clearAIConfig() {
   saveAIConfig(null)
 }
 
+/** Anthropic 协议必须带 max_tokens */
+const DEFAULT_MAX_TOKENS = 32768
+
+export interface ChatOptions {
+  temperature?: number
+  signal?: AbortSignal
+  /** 额外的请求体字段 */
+  extra?: Record<string, unknown>
+}
+
+/** 原始响应，同时带回结束原因（用来识别被长度截断） */
+export interface RawChatResult {
+  text: string
+  /** openai: finish_reason；anthropic: stop_reason */
+  finishReason: string
+}
+
+function httpError(status: number, statusText: string, body: string): Error {
+  const err = new Error(
+    `接口返回 ${status} ${statusText}${body ? `：${body.slice(0, 200)}` : ''}`
+  ) as Error & { status?: number }
+  err.status = status
+  return err
+}
+
 /** 调用 OpenAI 兼容的 chat/completions 接口 */
-export async function chat(
+async function chatOpenAI(
   cfg: AIConfig,
   system: string,
   user: string,
-  signal?: AbortSignal
-): Promise<string> {
+  opts: ChatOptions
+): Promise<RawChatResult> {
   const url = `${cfg.baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const body: Record<string, unknown> = {
+    model: cfg.model,
+    temperature: opts.temperature ?? 0.7,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+    ...(opts.extra ?? {}),
+  }
   const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${cfg.apiKey}`,
     },
-    body: JSON.stringify({
-      model: cfg.model,
-      temperature: 0.7,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
-    signal,
+    body: JSON.stringify(body),
+    signal: opts.signal,
   })
 
   if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw new Error(`接口返回 ${res.status} ${res.statusText}${body ? `：${body.slice(0, 200)}` : ''}`)
+    const text = await res.text().catch(() => '')
+    throw httpError(res.status, res.statusText, text)
   }
 
   const json = await res.json()
-  const content = json?.choices?.[0]?.message?.content
+  const choice = json?.choices?.[0]
+  const content = choice?.message?.content
   if (typeof content !== 'string') throw new Error('返回格式不符合预期')
-  return content.trim()
+  return { text: content.trim(), finishReason: String(choice?.finish_reason ?? '') }
+}
+
+/** 调用 Anthropic 兼容的 messages 接口 */
+async function chatAnthropic(
+  cfg: AIConfig,
+  system: string,
+  user: string,
+  opts: ChatOptions
+): Promise<RawChatResult> {
+  const url = `${cfg.baseUrl.replace(/\/+$/, '')}/messages`
+  const body: Record<string, unknown> = {
+    model: cfg.model,
+    max_tokens: DEFAULT_MAX_TOKENS,
+    temperature: opts.temperature ?? 0.7,
+    system,
+    messages: [{ role: 'user', content: user }],
+    ...(opts.extra ?? {}),
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      // 两种鉴权头都带上：官方 Anthropic 看 x-api-key，各类中转看 Authorization
+      'x-api-key': cfg.apiKey,
+      Authorization: `Bearer ${cfg.apiKey}`,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify(body),
+    signal: opts.signal,
+  })
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw httpError(res.status, res.statusText, text)
+  }
+
+  const json = await res.json()
+  const blocks = json?.content
+  if (!Array.isArray(blocks)) throw new Error('返回格式不符合预期')
+  // 有些模型会额外返回 thinking 块，只取 text
+  const text = (blocks as { type?: string; text?: string }[])
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text as string)
+    .join('\n')
+    .trim()
+  if (!text) throw new Error('返回内容为空')
+  return { text, finishReason: String(json?.stop_reason ?? '') }
+}
+
+/** 按配置协议调用大模型，返回原始结果 */
+export function chatRaw(
+  cfg: AIConfig,
+  system: string,
+  user: string,
+  opts: ChatOptions = {}
+): Promise<RawChatResult> {
+  let endpoint: URL
+  try {
+    endpoint = new URL(cfg.baseUrl)
+  } catch {
+    return Promise.reject(new Error('接口地址无效，请填写完整的 HTTPS 地址'))
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)
+  if (endpoint.protocol !== 'https:' && !(local && endpoint.protocol === 'http:')) {
+    return Promise.reject(new Error('API Key 仅可发送到 HTTPS 接口；本机 localhost 可使用 HTTP'))
+  }
+  const timeout = AbortSignal.timeout(90000)
+  const options = { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout }
+  return cfg.protocol === 'anthropic'
+    ? chatAnthropic(cfg, system, user, options)
+    : chatOpenAI(cfg, system, user, options)
+}
+
+/** 按配置协议调用大模型 */
+export async function chat(
+  cfg: AIConfig,
+  system: string,
+  user: string,
+  signal?: AbortSignal,
+  extra?: Record<string, unknown>
+): Promise<string> {
+  const res = await chatRaw(cfg, system, user, {
+    temperature: 0.7,
+    signal,
+    extra,
+  })
+  return res.text
 }
 
 /**
