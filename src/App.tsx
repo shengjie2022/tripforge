@@ -282,7 +282,7 @@ export default function App() {
         board={boardBlock}
         weatherCard={
           <WeatherCard
-            cityName={pack.city.name}
+            city={pack.city}
             info={weather}
             daily={dailyWeather}
             loading={weatherLoading}

@@ -1,10 +1,11 @@
 import type { WeatherInfo } from '../api/weather'
-import type { DailyWeather } from '../data/types'
+import { officialForecastLink } from '../data/officialWeather'
+import type { City, DailyWeather } from '../data/types'
 
 /**
  * 天气卡片
  *
- * 失败一律静默降级（返回 null → 卡片不渲染），绝不挡住攻略主流程。
+ * Open-Meteo 查询失败时保留官方预报入口，不影响攻略主流程。
  */
 
 /** 按降水情况挑个图标（整趟概览用） */
@@ -38,14 +39,14 @@ function rainDesc(rainy: boolean, indoorTotal: number, indoorPlaced: number): st
 }
 
 export function WeatherCard({
-  cityName,
+  city,
   info,
   daily,
   loading,
   indoorTotal = 0,
   indoorPlaced = 0,
 }: {
-  cityName: string
+  city: City
   info: WeatherInfo | null
   daily: DailyWeather[]
   loading: boolean
@@ -54,7 +55,8 @@ export function WeatherCard({
   /** 这一趟行程实际排进了几个室内点 —— 实际兑现 */
   indoorPlaced?: number
 }) {
-  if (!loading && !info) return null
+  const forecastLink = officialForecastLink(city)
+  if (!loading && !info && !forecastLink) return null
 
   return (
     <div className="card">
@@ -64,17 +66,32 @@ export function WeatherCard({
         <div className="card-sub">
           {loading
             ? '查询中…'
-            : info?.mixed
-              ? '预报 + 常年值'
-              : info?.isForecast
-                ? '未来 16 天预报'
-                : '常年值参考'}
+            : !info
+              ? '暂无数据'
+              : info.mixed
+                ? '预报 + 常年值'
+                : info.isForecast
+                  ? '未来 16 天预报'
+                  : '常年值参考'}
         </div>
       </div>
 
       {loading && !info && (
         <div style={{ fontSize: 13.5, color: 'var(--text-faint)' }}>
-          正在向 Open-Meteo 查询{cityName}的天气…
+          正在向 Open-Meteo 查询{city.name}的天气…
+        </div>
+      )}
+
+      {!loading && !info && (
+        <div className="weather-empty">暂时无法获取本站天气数据，请查看官方预报。</div>
+      )}
+
+      {forecastLink && (
+        <div className="weather-official">
+          <span>临近出发时，请核对最新预报</span>
+          <a href={forecastLink.url} target="_blank" rel="noopener noreferrer">
+            {forecastLink.source} ↗
+          </a>
         </div>
       )}
 

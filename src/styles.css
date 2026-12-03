@@ -1749,6 +1749,38 @@ input[type='date'] {
   line-height: 1.6;
 }
 
+.weather-official {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.weather-empty {
+  margin-bottom: 12px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.weather-official a {
+  color: var(--accent);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.weather-official a:hover,
+.weather-official a:focus-visible {
+  text-decoration: underline;
+}
+
 /* ---------- 餐点行 ---------- */
 .meal-row {
   display: flex;
