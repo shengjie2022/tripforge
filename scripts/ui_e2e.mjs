@@ -60,8 +60,9 @@ function findChrome() {
 const profile = mkdtempSync(join(tmpdir(), 'tripforge-chrome-'))
 const dlDir = mkdtempSync(join(tmpdir(), 'tripforge-dl-'))
 
+const chromePath = findChrome()
 const chrome = spawn(
-  findChrome(),
+  chromePath,
   [
     '--headless=new',
     '--no-sandbox',
@@ -73,13 +74,28 @@ const chrome = spawn(
     '--window-size=1440,2400',
     'about:blank',
   ],
-  { stdio: 'ignore' }
+  { stdio: ['ignore', 'ignore', 'pipe'] }
 )
+let chromeExit = null
+let chromeError = null
+let chromeStderr = ''
+chrome.stderr.on('data', (chunk) => {
+  chromeStderr = (chromeStderr + chunk.toString()).slice(-8000)
+})
+chrome.on('error', (error) => { chromeError = error })
+chrome.on('exit', (code, signal) => { chromeExit = { code, signal } })
+
+function chromeFailure() {
+  const reason = chromeError?.message ||
+    (chromeExit ? `退出码 ${chromeExit.code}, 信号 ${chromeExit.signal}` : '启动超时')
+  return `Chrome 没起来 (${chromePath}): ${reason}\n${chromeStderr}`
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function getJSON(url, tries = 40) {
   for (let i = 0; i < tries; i++) {
+    if (chromeError || chromeExit) throw new Error(chromeFailure())
     try {
       const res = await fetch(url)
       if (res.ok) return await res.json()
@@ -88,7 +104,7 @@ async function getJSON(url, tries = 40) {
     }
     await sleep(300)
   }
-  throw new Error('Chrome 没起来: ' + url)
+  throw new Error(chromeFailure() + '\n调试地址: ' + url)
 }
 
 /** 极简 CDP 客户端 */
