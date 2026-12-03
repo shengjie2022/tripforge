@@ -262,7 +262,7 @@ function cleanAttractions(raw: RawAttraction[]): Attraction[] {
       openingHours: parseOpeningHours(openTime),
       bestTime: asBestTime(r.bestTime),
       rating: Number(clamp(asNumber(r.rating, 4.2), 1, 5).toFixed(1)),
-      desc: asText(r.desc, 60) || `${name}，当地值得一去的地方。`,
+      desc: asText(r.desc, 60) || '出发前核对开放信息。',
       tip: asText(r.tip, 40) || undefined,
       indoor: r.indoor === true,
       needBooking: r.needBooking === true,
@@ -304,7 +304,7 @@ function cleanHotels(raw: RawHotel[]): Hotel[] {
       tags: asArray(r.tags).map((t) => asText(t, 10)).filter(Boolean).slice(0, 3),
       x,
       y,
-      desc: asText(r.desc, 50) || `${name}，${price} 元/晚。`,
+      desc: asText(r.desc, 50) || '位置与设施请以预订页面为准。',
       near: asArray(r.near).map((n) => asText(n, 16)).filter(Boolean).slice(0, 3),
     })
   })
@@ -338,7 +338,7 @@ function cleanFoods(raw: RawPart2['foods']): CityPack['foods'] {
     seen.add(name)
     out.push({
       name,
-      desc: asText(f?.desc, 50) || `${name}，当地代表性吃食。`,
+      desc: asText(f?.desc, 50) || '做法和价格因店而异。',
       zone: asText(f?.zone, 12) || undefined,
       price: asText(f?.price, 12) || undefined,
     })
@@ -359,8 +359,8 @@ function cleanCity(raw: RawCity, cityName: string, cityId: string, verifiedCoord
     country: '中国',
     countryCode: 'CN',
     aliases: [cityName],
-    tagline: asText(raw?.tagline, 30) || `${cityName}，值得专程来一次`,
-    intro: asText(raw?.intro, 160) || `${cityName}的行程由大模型资料 + 本地引擎编排生成。`,
+    tagline: asText(raw?.tagline, 30) || `${cityName}旅行规划`,
+    intro: asText(raw?.intro, 160) || '按景点位置和交通时间安排行程，出发前核对开放信息。',
     highlights: asArray(raw?.highlights).map((h) => asText(h, 30)).filter(Boolean).slice(0, 5),
     bestMonths: uniqueMonths.length ? uniqueMonths : [4, 5, 9, 10],
     climate: asText(raw?.climate, 80) || `${cityName}四季分明，春秋两季最舒适。`,
@@ -441,6 +441,12 @@ const COMMON_RULES = `你是旅行数据工程师，为中文旅游网站生成�
 - hours 整数或一位小数；ticket 整数；rating 一位小数
 - openTime 写 "08:00-17:30" 这种格式
 - bestTime 用 morning/afternoon/evening/any
+- 文案像熟悉路线的人写给朋友：直接说看什么、在哪片区、怎么安排时间
+- city.tagline 写主要旅行内容，不写口号；intro 用两句说明区域分布和行程取舍
+- attractions.desc 只写可观察的景物或展品；tip 写预约、步行、交通等实际提醒
+- hotels.desc 写区位和已知设施；foods.desc 写原料或做法，不写推荐语
+- 不用「必去」「最值得」「天花板」「烟火气」「松弛感」「宝藏」「治愈」「一秒穿越」等空泛或夸张词
+- 不编造第一、最大、唯一、具体票价或营业时间；不确定就省略
 
 只输出一个 JSON 对象，不要任何解释文字、不要 markdown 围栏。`
 
